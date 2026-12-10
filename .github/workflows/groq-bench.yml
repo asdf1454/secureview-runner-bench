@@ -2,6 +2,8 @@
 # 6시간마다 이어서 재고, 결과(bench/results/*.jsonl)를 이 저장소에 커밋한다. 이미 잰 테스트는 건너뛴다.
 # owasp: OWASP Benchmark SQL·명령어·경로·XSS에서 진짜·안전을 같은 수로 골라 PR 검토와 같은 순서로 판정
 # large: 500줄 파일 하나를 PR 헝크 검토(예산 45초)로 반복 검토 (한도에 걸려도 기다리지 않음, 실제 PR과 같게)
+# solo, norule: owasp 504건 중 240건으로 LLM 단독(코드만)과 상수 규칙 없는 판정을 재서 우리 도구와 비교 (compare-*.md)
+# 예약 실행은 "solo norule"을 차례로 이어서 잰다 (owasp 504건은 12/01에 끝남)
 name: groq-bench
 
 on:
@@ -10,8 +12,8 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "owasp 또는 large"
-        default: owasp
+        description: "owasp, large, solo, norule 중 하나 이상 (공백으로 구분)"
+        default: solo norule
       per_category:
         description: "owasp: 분류마다 고를 테스트 수 (진짜·안전 반씩)"
         default: '126'
@@ -37,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
-      MODE: ${{ inputs.mode || 'owasp' }}
+      MODE: ${{ inputs.mode || 'solo norule' }}
       PER_CATEGORY: ${{ inputs.per_category || '126' }}
       MINUTES: ${{ inputs.minutes || '300' }}
       RUNS: ${{ inputs.runs || '3' }}
@@ -58,7 +60,7 @@ jobs:
           cache: maven
 
       - name: OWASP Benchmark 테스트 코드 (경고 CSV를 만든 것과 같은 커밋)
-        if: env.MODE == 'owasp'
+        if: env.MODE != 'large'
         run: |
           git init -q /tmp/bj
           cd /tmp/bj
@@ -74,18 +76,30 @@ jobs:
         run: |
           slug="${SR_LLM_MODEL//\//-}"
           echo "SLUG=$slug" >> "$GITHUB_ENV"
-          if [ "$MODE" = owasp ]; then
-            args="owasp /tmp/bj $GITHUB_WORKSPACE/bench/owasp $GITHUB_WORKSPACE/bench/results/owasp-$slug.jsonl $PER_CATEGORY $MINUTES"
-          else
-            args="large examples/Large500.java $RUNS"
-          fi
           set -o pipefail
-          ./mvnw -q -B test-compile exec:java -Dexec.classpathScope=test -Dexec.mainClass=secureview.llm.ApiBench "-Dexec.args=$args" \
-            | tee /tmp/bench.log
+          ./mvnw -q -B test-compile
+          end=$(( $(date +%s) + MINUTES * 60 ))
+          for m in $MODE; do
+            left=$(( (end - $(date +%s)) / 60 ))
+            [ "$left" -lt 1 ] && break
+            case "$m" in
+              owasp) args="owasp /tmp/bj $GITHUB_WORKSPACE/bench/owasp $GITHUB_WORKSPACE/bench/results/owasp-$slug.jsonl $PER_CATEGORY $left" ;;
+              large) args="large examples/Large500.java $RUNS" ;;
+              solo|norule) args="$m /tmp/bj $GITHUB_WORKSPACE/bench/owasp $GITHUB_WORKSPACE/bench/results $left" ;;
+              *) echo "모르는 mode: $m"; exit 1 ;;
+            esac
+            ./mvnw -q -B exec:java -Dexec.classpathScope=test -Dexec.mainClass=secureview.llm.ApiBench "-Dexec.args=$args" \
+              | tee -a /tmp/bench.log
+          done
+          ./mvnw -q -B exec:java -Dexec.classpathScope=test -Dexec.mainClass=secureview.llm.ApiBench \
+            "-Dexec.args=compare $GITHUB_WORKSPACE/bench/owasp $GITHUB_WORKSPACE/bench/results $SR_LLM_MODEL" > /dev/null
 
       - name: 결과 요약
         if: always()
         run: |
+          if [ -f "bench/results/compare-$SLUG.md" ]; then
+            cat "bench/results/compare-$SLUG.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "$MODE" = owasp ] && [ -f "bench/results/owasp-$SLUG.md" ]; then
             cat "bench/results/owasp-$SLUG.md" >> "$GITHUB_STEP_SUMMARY"
           elif [ -f /tmp/bench.log ]; then

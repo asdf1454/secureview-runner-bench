@@ -33,6 +33,13 @@ import java.util.regex.Pattern;
  * 사용: ./mvnw -q test-compile exec:java -Dexec.classpathScope=test -Dexec.mainClass=secureview.llm.ApiBench
  *       -Dexec.args="owasp BenchmarkJava폴더 경고CSV폴더 결과.jsonl 종류별개수 제한분"
  *       -Dexec.args="large examples/Large500.java 반복횟수"
+ *
+ * 비교 실험 (owasp 504건 중 분류마다 진짜 30·안전 30, 240건):
+ * solo: 정적 분석 경고 없이 파일 전체만 LLM에 주고 4종류 취약점을 찾게 한다 (LLM 단독).
+ * norule: 경고는 주되 상수 판정을 끈다. 상수 판정이 쓰인 테스트만 다시 재고 나머지는 owasp 결과를 그대로 쓴다.
+ * compare: 세 결과를 같은 240건으로 모아 표로 만든다 (API를 부르지 않음).
+ *       -Dexec.args="solo|norule BenchmarkJava폴더 경고CSV폴더 결과폴더 제한분"
+ *       -Dexec.args="compare 경고CSV폴더 결과폴더 모델"
  */
 public final class ApiBench {
 
@@ -57,12 +64,23 @@ public final class ApiBench {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args[0].equals("compare")) {
+            Path dir = Path.of(args[2]);
+            String slug = args[3].replace('/', '-');
+            String table = compare(subset(Path.of(args[1])), read(dir.resolve("owasp-" + slug + ".jsonl")),
+                    read(dir.resolve("norule-" + slug + ".jsonl")), read(dir.resolve("solo-" + slug + ".jsonl")), args[3]);
+            System.out.println(table);
+            Files.writeString(dir.resolve("compare-" + slug + ".md"), table, StandardCharsets.UTF_8);
+            return;
+        }
         OpenAiCompatibleClient client = new OpenAiCompatibleClient(env("SR_LLM_BASE_URL"), System.getenv("SR_LLM_API_KEY"),
                 env("SR_LLM_MODEL"), Duration.ofMinutes(2));
         switch (args[0]) {
             case "owasp" -> owasp(client, Path.of(args[1]), Path.of(args[2]), Path.of(args[3]),
                     Integer.parseInt(args[4]), Integer.parseInt(args[5]));
             case "large" -> large(client, Path.of(args[1]), Integer.parseInt(args[2]));
+            case "solo", "norule" -> subsetRun(args[0], client, Path.of(args[1]), Path.of(args[2]), Path.of(args[3]),
+                    Integer.parseInt(args[4]));
             default -> throw new IllegalArgumentException("owasp 또는 large");
         }
     }
@@ -104,7 +122,7 @@ public final class ApiBench {
             }
             Map<String, Object> record;
             try {
-                record = judge(s, Files.readString(code.resolve(s.test() + ".java")), batch, extractor, client, llm);
+                record = judge(s, Files.readString(code.resolve(s.test() + ".java")), batch, extractor, client, llm, true);
             } catch (Stop e) {
                 System.out.println("멈춤: " + e.getMessage());
                 break;
@@ -185,12 +203,12 @@ public final class ApiBench {
 
     /** PR 검토(HunkReviewService)와 같은 순서: 상수면 LLM 없이 오탐, 나머지는 VerdictBatch. 시간 제한은 두지 않는다. */
     static Map<String, Object> judge(Sample s, String source, VerdictBatch batch, ContextExtractor extractor,
-                                     OpenAiCompatibleClient client, WaitOnLimit llm) {
+                                     OpenAiCompatibleClient client, WaitOnLimit llm, boolean useConstant) {
         int cwe = CATEGORIES.get(s.category());
         List<VerdictBatch.Item> items = new ArrayList<>();
         int constant = 0;
         for (int line : s.lines()) {
-            if (ConstantArgs.isConstant(source, line, cwe)) {
+            if (useConstant && ConstantArgs.isConstant(source, line, cwe)) {
                 constant++;
             } else {
                 Finding f = new Finding(s.test() + ":" + line, s.test() + ".java", line, line, "bench", cwe, "HIGH", "",
@@ -348,6 +366,232 @@ public final class ApiBench {
                 }
             }
         }
+    }
+
+    // ---------- 비교 실험: solo, norule, compare ----------
+
+    /** owasp 표본(분류마다 진짜 63·안전 63)에서 분류마다 진짜 30·안전 30을 고르게 고른다. 이미 잰 owasp 결과와 같은 테스트다. */
+    static List<Sample> subset(Path csvDir) throws IOException {
+        List<Sample> all = sample(csvDir, 126);
+        List<Sample> picked = new ArrayList<>();
+        for (String category : CATEGORIES.keySet()) {
+            for (boolean real : new boolean[]{true, false}) {
+                picked.addAll(spread(all.stream().filter(s -> s.category().equals(category) && s.real() == real).toList(), 30));
+            }
+        }
+        return picked;
+    }
+
+    static final String SOLO_PROMPT = """
+            너는 Java 보안 코드 리뷰어다. 아래 파일에서 다음 네 종류의 취약점만 찾는다.
+            - SQL 삽입 (CWE-89)
+            - OS 명령어 삽입 (CWE-78)
+            - 경로 조작 (CWE-22)
+            - XSS (CWE-79)
+            공격자가 바꿀 수 있는 입력이 실제로 위험한 호출까지 도달할 때만 보고한다.
+            코드 앞의 숫자는 원본 줄 번호다. 없으면 findings를 빈 배열로 둔다.
+
+            <<<CODE
+            %s
+            CODE>>>
+            """;
+
+    static final JsonNode SOLO_SCHEMA;
+
+    static {
+        try {
+            SOLO_SCHEMA = StructuredLlm.MAPPER.readTree("""
+                    {"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{
+                    "cwe":{"type":"integer","enum":[89,78,22,79]},"line":{"type":"integer"},"reason":{"type":"string"}},
+                    "required":["cwe","line","reason"],"additionalProperties":false}}},
+                    "required":["findings"],"additionalProperties":false}""");
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static void subsetRun(String mode, OpenAiCompatibleClient client, Path benchDir, Path csvDir, Path resultDir, int minutes)
+            throws IOException {
+        long deadline = System.currentTimeMillis() + minutes * 60_000L;
+        WaitOnLimit llm = new WaitOnLimit(client, deadline);
+        VerdictBatch batch = new VerdictBatch(new VerdictService(llm));
+        ContextExtractor extractor = new ContextExtractor();
+        Path code = benchDir.resolve("src/main/java/org/owasp/benchmark/testcode");
+        String slug = client.model().replace('/', '-');
+        Path out = resultDir.resolve(mode + "-" + slug + ".jsonl");
+
+        List<Sample> targets = subset(csvDir);
+        if (mode.equals("norule")) {
+            // 상수 판정을 쓴 테스트만 결과가 달라진다. 나머지는 판정 순서가 owasp와 똑같다.
+            Set<String> usedConstant = new HashSet<>();
+            for (JsonNode r : read(resultDir.resolve("owasp-" + slug + ".jsonl"))) {
+                if (r.path("constant").asInt() > 0) {
+                    usedConstant.add(r.path("test").asText());
+                }
+            }
+            targets = targets.stream().filter(s -> usedConstant.contains(s.test())).toList();
+        }
+        Set<String> done = new HashSet<>();
+        for (JsonNode r : read(out)) {
+            done.add(r.path("test").asText());
+        }
+        System.out.printf("%s: 대상 %d건, 이미 잰 것 %d건, 제한 %d분%n", mode, targets.size(), done.size(), minutes);
+
+        int measured = 0;
+        for (Sample s : targets) {
+            if (done.contains(s.test())) {
+                continue;
+            }
+            if (System.currentTimeMillis() > deadline) {
+                System.out.println("제한 시간이 지나 멈춤. 다음 실행에서 이어서 잰다.");
+                break;
+            }
+            String source = Files.readString(code.resolve(s.test() + ".java"));
+            Map<String, Object> record;
+            try {
+                record = mode.equals("solo") ? solo(s, source, client, llm)
+                        : judge(s, source, batch, extractor, client, llm, false);
+            } catch (Stop e) {
+                System.out.println("멈춤: " + e.getMessage());
+                break;
+            } catch (LlmException e) {
+                if (e.getCause() instanceof Stop stop) {
+                    System.out.println("멈춤: " + stop.getMessage());
+                    break;
+                }
+                throw e;
+            }
+            Files.writeString(out, StructuredLlm.MAPPER.writeValueAsString(record) + "\n", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            measured++;
+            System.out.printf("%d/%d %s %s %s → %s%n", done.size() + measured, targets.size(), s.test(), s.category(),
+                    s.real() ? "진짜" : "안전", record);
+        }
+    }
+
+    /** 경고 없이 파일 전체를 주고 찾게 한다. 해당 분류(CWE)를 보고하면 "찾음". 형식이 틀린 응답은 error로 남긴다. */
+    static Map<String, Object> solo(Sample s, String source, OpenAiCompatibleClient client, WaitOnLimit llm) {
+        int cwe = CATEGORIES.get(s.category());
+        List<String> lines = source.lines().toList();
+        StringBuilder numbered = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            numbered.append(i + 1).append("| ").append(lines.get(i)).append('\n');
+        }
+        long started = System.nanoTime();
+        long slept = llm.sleptMillis();
+        long tokens = client.tokensUsed();
+        List<Integer> cwes = new ArrayList<>();
+        List<Integer> found = new ArrayList<>();
+        String error = null;
+        try {
+            JsonNode json = StructuredLlm.MAPPER.readTree(llm.generateJson(SOLO_PROMPT.formatted(numbered), SOLO_SCHEMA));
+            for (JsonNode f : json.path("findings")) {
+                cwes.add(f.path("cwe").asInt());
+                found.add(f.path("line").asInt());
+            }
+        } catch (IOException e) {
+            error = "JSON 형식 오류";
+        }
+        double sec = Math.round(((System.nanoTime() - started) / 1e6 - (llm.sleptMillis() - slept)) / 100.0) / 10.0;
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("test", s.test());
+        r.put("category", s.category());
+        r.put("cwe", cwe);
+        r.put("real", s.real());
+        r.put("warningLines", s.lines());
+        r.put("foundCwes", cwes);
+        r.put("foundLines", found);
+        r.put("hit", cwes.contains(cwe));
+        r.put("error", error);
+        r.put("sec", sec);
+        r.put("tokens", client.tokensUsed() - tokens);
+        r.put("model", client.model());
+        return r;
+    }
+
+    /**
+     * 같은 240건에서 세 방식을 비교한다. 채점은 테스트 단위이고 기존 측정과 같다.
+     * 우리 도구·규칙 없음: 경고가 모두 오탐 추정이면 "걸러짐". LLM 단독: 해당 CWE를 보고하지 않으면 "걸러짐".
+     */
+    static String compare(List<Sample> subset, List<JsonNode> tool, List<JsonNode> norule, List<JsonNode> solo, String model) {
+        Map<String, JsonNode> toolBy = byTest(tool);
+        Map<String, JsonNode> noruleBy = new LinkedHashMap<>(toolBy);
+        noruleBy.putAll(byTest(norule));
+        Map<String, JsonNode> soloBy = byTest(solo);
+        Set<String> constantTests = new HashSet<>();
+        toolBy.forEach((k, v) -> {
+            if (v.path("constant").asInt() > 0) {
+                constantTests.add(k);
+            }
+        });
+        int needNorule = (int) subset.stream().filter(s -> constantTests.contains(s.test())).count();
+
+        StringBuilder b = new StringBuilder("## 같은 240건 비교 (" + model + ", OWASP Benchmark, 분류마다 진짜 30·안전 30)\n\n")
+                .append("잰 건수: 우리 도구 ").append(count(subset, toolBy)).append("/240, 규칙 없음 ")
+                .append(byTest(norule).size()).append("/").append(needNorule).append(" (나머지는 우리 도구와 같은 판정 순서), LLM 단독 ")
+                .append(count(subset, soloBy)).append("/240\n\n")
+                .append("| 방식 | 오탐 감소 (안전 120건 중 걸러짐) | 재현율 (진짜 120건 중 남음) | 정확도 | LLM 호출한 테스트 | 테스트당 평균 초 | 총 토큰 |\n")
+                .append("|---|---|---|---|---|---|---|\n");
+        row(b, "우리 도구 (정적 분석 + 상수 규칙 + LLM)", subset, toolBy, false);
+        row(b, "규칙 없음 (정적 분석 + LLM)", subset, noruleBy, false);
+        row(b, "LLM 단독 (코드만)", subset, soloBy, true);
+        b.append("\n### 분류별 (오탐 감소 / 재현율)\n\n| 분류 | 우리 도구 | 규칙 없음 | LLM 단독 |\n|---|---|---|---|\n");
+        for (String category : CATEGORIES.keySet()) {
+            List<Sample> part = subset.stream().filter(s -> s.category().equals(category)).toList();
+            b.append("| ").append(category)
+                    .append(" | ").append(cell(part, toolBy, false))
+                    .append(" | ").append(cell(part, noruleBy, false))
+                    .append(" | ").append(cell(part, soloBy, true)).append(" |\n");
+        }
+        long soloErrors = soloBy.values().stream().filter(r -> !r.path("error").isNull() && !r.path("error").isMissingNode()).count();
+        long otherCwe = subset.stream().map(s -> soloBy.get(s.test())).filter(r -> r != null && !r.path("real").asBoolean()
+                && !r.path("hit").asBoolean() && r.path("foundCwes").size() > 0).count();
+        b.append("\n- LLM 단독 응답 형식 오류 ").append(soloErrors).append("건 (걸러짐으로 셈)\n")
+                .append("- LLM 단독이 안전 테스트에서 다른 분류의 취약점을 보고한 경우 ").append(otherCwe).append("건 (해당 분류 기준으로는 걸러짐)\n");
+        return b.toString();
+    }
+
+    private static Map<String, JsonNode> byTest(List<JsonNode> records) {
+        Map<String, JsonNode> m = new LinkedHashMap<>();
+        for (JsonNode r : records) {
+            m.put(r.path("test").asText(), r);
+        }
+        return m;
+    }
+
+    private static long count(List<Sample> subset, Map<String, JsonNode> by) {
+        return subset.stream().filter(s -> by.containsKey(s.test())).count();
+    }
+
+    private static boolean flagged(JsonNode r, boolean solo) {
+        return solo ? r.path("hit").asBoolean() : !r.path("filtered").asBoolean();
+    }
+
+    private static void row(StringBuilder b, String name, List<Sample> subset, Map<String, JsonNode> by, boolean solo) {
+        List<JsonNode> rs = subset.stream().map(s -> by.get(s.test())).filter(r -> r != null).toList();
+        long safes = rs.stream().filter(r -> !r.path("real").asBoolean()).count();
+        long filtered = rs.stream().filter(r -> !r.path("real").asBoolean() && !flagged(r, solo)).count();
+        long reals = rs.stream().filter(r -> r.path("real").asBoolean()).count();
+        long kept = rs.stream().filter(r -> r.path("real").asBoolean() && flagged(r, solo)).count();
+        long llmCalls = rs.stream().filter(r -> r.path("tokens").asLong() > 0).count();
+        double sec = rs.isEmpty() ? 0 : rs.stream().mapToDouble(r -> r.path("sec").asDouble()).sum() / rs.size();
+        long tokens = rs.stream().mapToLong(r -> r.path("tokens").asLong()).sum();
+        b.append("| ").append(name)
+                .append(" | ").append(ratio(filtered, safes))
+                .append(" | ").append(ratio(kept, reals))
+                .append(" | ").append(ratio(filtered + kept, safes + reals))
+                .append(" | ").append(llmCalls).append("/").append(rs.size())
+                .append(" | ").append(String.format("%.1f", sec))
+                .append(" | ").append(tokens).append(" |\n");
+    }
+
+    private static String cell(List<Sample> part, Map<String, JsonNode> by, boolean solo) {
+        List<JsonNode> rs = part.stream().map(s -> by.get(s.test())).filter(r -> r != null).toList();
+        long safes = rs.stream().filter(r -> !r.path("real").asBoolean()).count();
+        long filtered = rs.stream().filter(r -> !r.path("real").asBoolean() && !flagged(r, solo)).count();
+        long reals = rs.stream().filter(r -> r.path("real").asBoolean()).count();
+        long kept = rs.stream().filter(r -> r.path("real").asBoolean() && flagged(r, solo)).count();
+        return filtered + "/" + safes + " / " + kept + "/" + reals;
     }
 
     // ---------- large ----------
