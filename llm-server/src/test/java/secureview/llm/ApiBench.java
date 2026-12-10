@@ -373,10 +373,19 @@ public final class ApiBench {
     /** owasp 표본(분류마다 진짜 63·안전 63)에서 분류마다 진짜 30·안전 30을 고르게 고른다. 이미 잰 owasp 결과와 같은 테스트다. */
     static List<Sample> subset(Path csvDir) throws IOException {
         List<Sample> all = sample(csvDir, 126);
-        List<Sample> picked = new ArrayList<>();
+        List<List<Sample>> groups = new ArrayList<>();
         for (String category : CATEGORIES.keySet()) {
             for (boolean real : new boolean[]{true, false}) {
-                picked.addAll(spread(all.stream().filter(s -> s.category().equals(category) && s.real() == real).toList(), 30));
+                groups.add(spread(all.stream().filter(s -> s.category().equals(category) && s.real() == real).toList(), 30));
+            }
+        }
+        // 분류와 진짜·안전을 번갈아 놓아, 한도 때문에 중간에 멈춰도 고르게 남는다
+        List<Sample> picked = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            for (List<Sample> g : groups) {
+                if (i < g.size()) {
+                    picked.add(g.get(i));
+                }
             }
         }
         return picked;
@@ -525,12 +534,19 @@ public final class ApiBench {
             }
         });
         int needNorule = (int) subset.stream().filter(s -> constantTests.contains(s.test())).count();
+        long soloMeasured = count(subset, soloBy);
+        // 측정 중에는 세 방식을 같은 테스트로 비교하도록 LLM 단독이 잰 테스트만 쓴다
+        List<Sample> all = subset;
+        if (!soloBy.isEmpty()) {
+            subset = subset.stream().filter(s -> soloBy.containsKey(s.test())).toList();
+        }
 
         StringBuilder b = new StringBuilder("## 같은 240건 비교 (" + model + ", OWASP Benchmark, 분류마다 진짜 30·안전 30)\n\n")
                 .append("잰 건수: 우리 도구 ").append(count(subset, toolBy)).append("/240, 규칙 없음 ")
                 .append(byTest(norule).size()).append("/").append(needNorule).append(" (나머지는 우리 도구와 같은 판정 순서), LLM 단독 ")
-                .append(count(subset, soloBy)).append("/240\n\n")
-                .append("| 방식 | 오탐 감소 (안전 120건 중 걸러짐) | 재현율 (진짜 120건 중 남음) | 정확도 | LLM 호출한 테스트 | 테스트당 평균 초 | 총 토큰 |\n")
+                .append(soloMeasured).append("/240. 아래 표는 LLM 단독이 잰 ").append(subset.size())
+                .append("건만 비교 (전체 ").append(all.size()).append("건)\n\n")
+                .append("| 방식 | 오탐 감소 (안전 중 걸러짐) | 재현율 (진짜 중 남음) | 정확도 | LLM 호출한 테스트 | 테스트당 평균 초 | 총 토큰 |\n")
                 .append("|---|---|---|---|---|---|---|\n");
         row(b, "우리 도구 (정적 분석 + 상수 규칙 + LLM)", subset, toolBy, false);
         row(b, "규칙 없음 (정적 분석 + LLM)", subset, noruleBy, false);
