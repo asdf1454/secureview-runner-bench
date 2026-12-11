@@ -52,3 +52,17 @@
 {"test":"BenchmarkTest02035","category":"pathtraver","cwe":22,"real":false,"warnings":1,"constant":0,"tp":1,"fp":0,"undecided":0,"filtered":false,"sec":1.6,"tokens":2174,"model":"openai/gpt-oss-120b"}
 {"test":"BenchmarkTest02240","category":"xss","cwe":79,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.4,"tokens":1619,"model":"openai/gpt-oss-120b"}
 {"test":"BenchmarkTest02266","category":"sqli","cwe":89,"real":false,"warnings":1,"constant":0,"tp":1,"fp":0,"undecided":0,"filtered":false,"sec":1.7,"tokens":1921,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02330","category":"xss","cwe":79,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":2.1,"tokens":1888,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02280","category":"sqli","cwe":89,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.6,"tokens":1953,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02058","category":"cmdi","cwe":78,"real":false,"warnings":1,"constant":0,"tp":1,"fp":0,"undecided":0,"filtered":false,"sec":1.5,"tokens":2038,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02481","category":"xss","cwe":79,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.5,"tokens":1691,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02365","category":"sqli","cwe":89,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.3,"tokens":1815,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02301","category":"pathtraver","cwe":22,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.2,"tokens":1763,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02529","category":"sqli","cwe":89,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.7,"tokens":1762,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02382","category":"pathtraver","cwe":22,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":4.0,"tokens":2172,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02593","category":"xss","cwe":79,"real":false,"warnings":1,"constant":0,"tp":1,"fp":0,"undecided":0,"filtered":false,"sec":1.3,"tokens":1862,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02626","category":"sqli","cwe":89,"real":false,"warnings":1,"constant":0,"tp":1,"fp":0,"undecided":0,"filtered":false,"sec":3.3,"tokens":2118,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02470","category":"pathtraver","cwe":22,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":2.8,"tokens":2105,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02680","category":"xss","cwe":79,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.9,"tokens":1871,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02558","category":"pathtraver","cwe":22,"real":false,"warnings":1,"constant":0,"tp":1,"fp":0,"undecided":0,"filtered":false,"sec":2.6,"tokens":2173,"model":"openai/gpt-oss-120b"}
+{"test":"BenchmarkTest02570","category":"pathtraver","cwe":22,"real":false,"warnings":1,"constant":0,"tp":0,"fp":0,"undecided":1,"filtered":false,"sec":1.1,"tokens":2056,"model":"openai/gpt-oss-120b"}
